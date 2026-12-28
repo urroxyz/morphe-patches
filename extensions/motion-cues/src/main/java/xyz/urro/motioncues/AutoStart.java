@@ -42,10 +42,10 @@ public final class AutoStart {
     private static final String CALLBACK = "callback", FIRST = "first_callback", KEPT = "kept_callback", UNANSWERED = "unanswered";
     private static final int CALLBACKS = 8;
     private static final long INTERVAL = 30_000, STALE = 3 * 60_000;
-    private static final long RENEWAL = 60 * 60_000, FIRST_RETRY = 60_000, AFTER_UPDATE = 30_000, BROADCAST = 8_000;
+    private static final long RENEWAL = 60 * 60_000, FIRST_RETRY = 60_000, AFTER_UPDATE = 30_000, AFTER_RESTART = 15_000, BROADCAST = 8_000;
     private static final int MAX_RETRIES = 6;
     /** Separate alarms, so that settling one matter never cancels another. */
-    private static final int HOURLY = 0, RETRY = 1, UPDATED = 2;
+    private static final int HOURLY = 0, RETRY = 1, UPDATED = 2, RESTARTED = 3;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Runnable expiry = AutoStart::expire, finish = AutoStart::finish;
@@ -115,7 +115,7 @@ public final class AutoStart {
 
     /** The app has just subscribed to rides over this connection, and is told about those as before. */
     public static synchronized void subscribed(IInterface connection) {
-        service = connection.asBinder();
+        watch(connection.asBinder());
         try {
             int previous = store().getInt(FIRST, 0), first = previous + CALLBACKS & 0xffff;
             store().edit().putInt(FIRST, first).remove(KEPT).apply();
@@ -134,11 +134,22 @@ public final class AutoStart {
         finish();
     }
 
+    /** Play services may forget everyone, or reorder them, when it restarts. */
+    private static void watch(IBinder current) {
+        if (current.equals(service)) return;
+        service = current;
+        try {
+            current.linkToDeath(() -> renewIn(AFTER_RESTART, RESTARTED), 0);
+        } catch (RemoteException e) {
+            renewIn(AFTER_RESTART, RESTARTED);
+        }
+    }
+
     /** The switch was turned off. */
     public static synchronized void unsubscribed(IInterface connection) {
         service = connection.asBinder();
         main.removeCallbacks(expiry);
-        for (int reason : new int[] {HOURLY, RETRY, UPDATED}) app.getSystemService(AlarmManager.class).cancel(alarm(reason));
+        for (int reason : new int[] {HOURLY, RETRY, UPDATED, RESTARTED}) app.getSystemService(AlarmManager.class).cancel(alarm(reason));
         int first = store().getInt(FIRST, 0);
         store().edit().clear().putInt(FIRST, first).apply();
         try {
